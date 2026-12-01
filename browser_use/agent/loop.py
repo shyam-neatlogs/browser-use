@@ -135,6 +135,8 @@ class Session:
 	cell_timeout_s: float = 120
 	vision: bool = True  # Agent(use_vision=False): screenshot() images are not sent to the model
 	started: float = field(default_factory=time.monotonic)
+	last_request_at: float = 0.0  # monotonic start of the previous model request
+	step_times: list[float] = field(default_factory=list)  # seconds from one model request to the next (model + cell)
 	finalizing: bool = False
 	checked_delivery: bool = False  # the delivery guard fires once; a second identical finish is accepted
 	split_delivery_step: int | None = None  # the request step whose response check_split_delivery refused (once per run)
@@ -157,8 +159,18 @@ class Session:
 
 	def delivery_at(self) -> float:
 		"""Seconds into the run at which the delivery-only turn starts: 90% of the budget, or earlier on a short budget
-		so the delivery request has up to 30 s (timeout=25 left it 2.5 s: the run ended empty)."""
-		return self.timeout_s - max(0.1 * self.timeout_s, min(30.0, 0.5 * self.timeout_s))
+		so the delivery request has up to 30 s (timeout=25 left it 2.5 s: the run ended empty). A slow model gets more:
+		the delivery turn is one more model request, so the reserve covers the slowest step seen so far (1.2x), up to
+		half the budget. Gemini Flash at 25-40 s a step overran a fixed 30 s reserve and the run ended with nothing."""
+		base = max(0.1 * self.timeout_s, min(30.0, 0.5 * self.timeout_s))
+		slowest = max(self.step_times, default=0.0)
+		return self.timeout_s - max(base, min(1.2 * slowest, 0.5 * self.timeout_s))
+
+	def next_step_fits(self, now: float) -> bool:
+		"""Whether a typical step started now ends before the delivery turn must start. Without this check a step that
+		starts just before delivery_at() runs past the budget, and asyncio.timeout ends the run before any delivery."""
+		typical = sum(self.step_times) / len(self.step_times) if self.step_times else 0.0
+		return now - self.started + typical < self.delivery_at()
 
 	def time_left(self) -> float:
 		"""Seconds until the delivery-only turn starts, or on that turn until the run's end."""
@@ -435,10 +447,14 @@ class BrowserLoop(AbstractCapability[Session]):
 		if pruned is not None:  # same pattern as ProcessHistory: new objects, persisted
 			ctx.messages[:] = pruned
 			request_context.messages = pruned.copy()
+		now = time.monotonic()
+		if s.last_request_at:
+			s.step_times.append(now - s.last_request_at)
+		s.last_request_at = now
 		if not s.finalizing:
 			if ctx.run_step >= s.max_steps:  # 0.x: the last step is the forced done
 				s.budget_hit = 'max_steps'
-			elif time.monotonic() - s.started >= s.delivery_at():
+			elif not s.next_step_fits(now):
 				s.budget_hit = 'timeout'
 			if s.budget_hit:
 				s.finalizing = True

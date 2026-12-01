@@ -516,6 +516,20 @@ async def test_a_short_timeout_still_leaves_time_to_deliver(daemon, tmp_path):
 	assert Session(repl=session.repl, timeout_s=1700).delivery_at() == pytest.approx(1530)  # default budget unchanged
 
 
+def test_a_slow_model_gets_its_delivery_turn_before_the_budget_ends(tmp_path):
+	"""Gemini Flash at 25-40 s a step, run(timeout=150): a step started just before the fixed 30 s reserve ran past the
+	budget, asyncio.timeout ended the run and nothing was delivered. The reserve now covers the slowest step seen, and a
+	step that would end inside it is not started."""
+	session = Session(repl=FakeRepl(tmp_path), timeout_s=150)
+	assert session.delivery_at() == pytest.approx(120)  # no step seen yet: the fixed reserve
+	session.step_times = [20.0, 40.0]
+	assert session.delivery_at() == pytest.approx(150 - 48)  # 1.2x the slowest step
+	assert session.next_step_fits(session.started + 60)  # 60 + 30 (mean step) < 102
+	assert not session.next_step_fits(session.started + 75)  # 75 + 30 would end inside the reserve
+	session.step_times = [200.0]
+	assert session.delivery_at() == pytest.approx(75)  # never more than half the budget
+
+
 async def test_ultrafast_cells_get_10s_more_within_the_budget(tmp_path):
 	"""Pi src/runtime.ts:257: an ultrafast cell may run 10 s past the cell timeout (for the automatic state print)."""
 	model, seen = script(('python', {'code': "import time; time.sleep(2); print('slept')"}), ('finish', {'result': 'ok'}))
