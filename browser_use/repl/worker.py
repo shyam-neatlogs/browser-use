@@ -45,6 +45,7 @@ from browser_use.remote_upload import set_files, uploader
 from browser_use.repl.captcha import Captcha, EventPump
 from browser_use.repl.capture import CDP_TIMEOUT_S, SCREENSHOT_TIMEOUT_S, capture
 from browser_use.repl.highlight import Highlighter
+from browser_use.repl.js_calls import call_bare_functions
 from browser_use.repl.network_idle import wait_for_network_idle
 from browser_use.repl.page_info import install as install_page_info
 from browser_use.repl.session import (
@@ -695,6 +696,7 @@ def _install(ns: dict, secrets: list) -> tuple[ax.AxHelpers | None, Captcha]:
 	dialog_aware, cdp = cdp, functools.wraps(raw_cdp)(timed)
 	helpers.cdp = cdp  # capture_screenshot() and friends go through the wrapper too
 	helpers.http_get = http_get
+	helpers.js = call_bare_functions(helpers.js)  # before the * import below, like the other helpers (js_calls.py)
 	helpers.wait_for_network_idle = wait_for_network_idle  # browser-4; delete with network_idle.py at harness >= 0.1.14
 	install_page_info()  # cli-1: waits for a new document's <html>; delete with page_info.py
 	if rules:  # before the * import below, so the agent's names are the checked ones
