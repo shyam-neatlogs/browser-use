@@ -63,6 +63,8 @@ MAX_IMAGES_PER_CELL = 4
 MAX_IMAGE_SIDE = 2048  # full-page captures exceeded OpenAI's 30k-patch limit (bub2-002)
 DIALOG_PROBE_S = 2.0  # while the daemon saw a JS dialog open: how long a page call may take before it is blamed
 DIALOG_POLL_S = 0.25  # while a navigation runs: how often to ask whether a beforeunload prompt holds it
+# A bare function expression: (args) => ..., x => ..., async (...) => ... (and not one already called, like (() => 1)()).
+BARE_FUNCTION = re.compile(r'\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>')
 # What a page frozen by an alert/confirm/prompt never answers (Page.handleJavaScriptDialog is what unfreezes it)
 FROZEN_BY_DIALOG = (
 	'Runtime.evaluate',
@@ -95,6 +97,22 @@ INSTALLED = tuple(
 	{'File "' + sysconfig.get_path(p) for p in ('stdlib', 'platstdlib', 'purelib', 'platlib')}
 	| {'File "' + str(Path(ax.__file__).parent)}
 )
+
+
+def call_bare_functions(js):
+	"""js('() => {...}') evaluates to the function object, which Runtime.evaluate(returnByValue) returns as {}: the
+	agent read nothing, hit a KeyError and retried (browser-use-e2e incident: 60 of 155 runs, one to three wasted model
+	turns each). When the result is {} and the expression is a bare arrow function, call it once: an uncalled function
+	ran nothing, so nothing runs twice. Everything else is returned unchanged."""
+
+	@functools.wraps(js)
+	def wrapped(expression, *args, **kwargs):
+		result = js(expression, *args, **kwargs)
+		if result == {} and isinstance(expression, str) and BARE_FUNCTION.match(expression):
+			return js(f'({expression.strip().rstrip(";")})()', *args, **kwargs)
+		return result
+
+	return wrapped
 
 
 def totp(seed: str, now: float | None = None) -> str:
@@ -695,6 +713,7 @@ def _install(ns: dict, secrets: list) -> tuple[ax.AxHelpers | None, Captcha]:
 	dialog_aware, cdp = cdp, functools.wraps(raw_cdp)(timed)
 	helpers.cdp = cdp  # capture_screenshot() and friends go through the wrapper too
 	helpers.http_get = http_get
+	helpers.js = call_bare_functions(helpers.js)  # before the * import below, like the other helpers
 	helpers.wait_for_network_idle = wait_for_network_idle  # browser-4; delete with network_idle.py at harness >= 0.1.14
 	install_page_info()  # cli-1: waits for a new document's <html>; delete with page_info.py
 	if rules:  # before the * import below, so the agent's names are the checked ones

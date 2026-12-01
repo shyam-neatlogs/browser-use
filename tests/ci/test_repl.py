@@ -951,3 +951,24 @@ async def test_images_providers_take_are_sent_as_is_and_conversions_fit_the_limi
 	logo = Image.open(io.BytesIO(sent[3]))
 	assert logo.size == (2048, 68) and logo.getpixel((1000, 50)) == (255, 255, 255)
 	assert logo.convert('L').crop((0, 0, 60, 30)).getextrema()[0] < 100  # the black text stays
+
+
+async def test_js_calls_a_bare_arrow_function_instead_of_returning_it(daemon, tmp_path):
+	"""browser-use-e2e incident (60 of 155 runs): js("() => {...}") returned the function object, which Runtime.evaluate
+	serializes to {}, so the agent read nothing and retried. A bare arrow function is called once; already-called
+	functions and a real {} result are unchanged."""
+	repl = Repl(tmp_path, daemon)
+	try:
+		code = (
+			'js("document.body.innerHTML = \'<h1>Hi</h1>\'")\n'
+			'print(repr(js(\'() => document.querySelector("h1").textContent\')))\n'
+			"print(repr(js('async () => 6 * 7')))\n"
+			"print(repr(js('x => typeof x')))\n"
+			'print(repr(js(\'(() => "called once")()\')))\n'
+			"print(repr(js('({})')))\n"
+		)
+		r = await repl.call('exec', code, 30)
+	finally:
+		await repl.close()
+	assert r['error'] is None, r
+	assert r['output'].splitlines() == ["'Hi'", '42', "'undefined'", "'called once'", '{}'], r['output']
